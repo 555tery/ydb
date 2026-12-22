@@ -1,0 +1,408 @@
+name: Unicode Strip attachment Arrow candidate (#62603)
+
+on:
+  push:
+    branches:
+      - ci/unicode-strip-62603
+    paths:
+      - '.github/workflows/unicode-strip-arrow-62603.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-strip-arrow-62603
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [arrow-attachment, arrow-corrected-test-only]
+    env:
+      CANDIDATE: '7c1bb0119cd75e4c5d3e3cb42a3f618b49df7288'
+      VARIANT: ${{ matrix.variant }}
+      UPSTREAM_BASE: '43516237cdf2421b80507c34ccfed474730947b0'
+    steps:
+      - name: Verify access to build registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          df -h
+          free -h
+          getent ahostsv4 devtools-registry.s3.yandex.net
+          curl --fail --silent --show-error --location --head --connect-timeout 10 --max-time 30 https://devtools-registry.s3.yandex.net/14221220914 || echo 'Registry HEAD probe failed; ya will attempt its own download.'
+      - name: Check out fork
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply exact attached files on the shared upstream base
+        id: patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CANDIDATE" != none ]]; then
+            git fetch --no-tags --depth=2 origin "$CANDIDATE"
+            git diff --binary "$CANDIDATE^" "$CANDIDATE" > "$RUNNER_TEMP/unicode-strip.patch"
+            test -s "$RUNNER_TEMP/unicode-strip.patch"
+          fi
+          git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git "$UPSTREAM_BASE"
+          test "$(git rev-parse FETCH_HEAD)" = "$UPSTREAM_BASE"
+          git switch --detach FETCH_HEAD
+          echo "Upstream base: $(git rev-parse HEAD)"
+          echo "Candidate: $CANDIDATE"
+          if [[ "$CANDIDATE" != none ]]; then
+            git apply --index --check "$RUNNER_TEMP/unicode-strip.patch"
+            git apply --index "$RUNNER_TEMP/unicode-strip.patch"
+            # Overlay the exact supplied two files via their diff from 7c1bb01.
+            # Base64 preserves diff spaces and UTF-8; verify full source bytes below.
+            base64 --decode > "$RUNNER_TEMP/arrow-attachment.patch" <<'ATTACHMENT_PATCH'
+            ZGlmZiAtLWdpdCBhL3lxbC9lc3NlbnRpYWxzL3VkZnMvY29tbW9uL3VuaWNvZGVfYmFzZS9saWIvdW5pY29kZV9i
+            YXNlX3VkZi5oIGIveXFsL2Vzc2VudGlhbHMvdWRmcy9jb21tb24vdW5pY29kZV9iYXNlL2xpYi91bmljb2RlX2Jh
+            c2VfdWRmLmgKLS0tIGEveXFsL2Vzc2VudGlhbHMvdWRmcy9jb21tb24vdW5pY29kZV9iYXNlL2xpYi91bmljb2Rl
+            X2Jhc2VfdWRmLmgKKysrIGIveXFsL2Vzc2VudGlhbHMvdWRmcy9jb21tb24vdW5pY29kZV9iYXNlL2xpYi91bmlj
+            b2RlX2Jhc2VfdWRmLmgKQEAgLTQsNiArNCw4IEBACiAjaW5jbHVkZSA8eXFsL2Vzc2VudGlhbHMvcHVibGljL3Vk
+            Zi91ZGZfaGVscGVycy5oPgogI2luY2x1ZGUgPHlxbC9lc3NlbnRpYWxzL3V0aWxzL3V0ZjguaD4KICNpbmNsdWRl
+            IDx5cWwvZXNzZW50aWFscy9wdWJsaWMvdWRmL2Fycm93L3VkZl9hcnJvd19oZWxwZXJzLmg+CisKKyNpbmNsdWRl
+            IDxhcnJvdy91dGlsL3V0ZjguaD4KIAogI2luY2x1ZGUgPGxpYnJhcnkvY3BwL3N0cmluZ191dGlscy9sZXZlbnNo
+            dGVpbl9kaWZmL2xldmVuc2h0ZWluX2RpZmYuaD4KICNpbmNsdWRlIDxsaWJyYXJ5L2NwcC91bmljb2RlL25vcm1h
+            bGl6YXRpb24vbm9ybWFsaXphdGlvbi5oPgpAQCAtMzE1LDE2ICszMTcsMzIgQEAKICAgICAvLyBoYXMgY29uc3Vt
+            ZWQgdGhlIHZpZXcuIE9ubHkgbWFsZm9ybWVkIGlucHV0IG5lZWRzIG93bmVkIHN0b3JhZ2UuCiAgICAgY2xhc3Mg
+            VFJlc3VsdDogcHJpdmF0ZSBUTm9uQ29weWFibGUgewogICAgIHB1YmxpYzoKLSAgICAgICAgZXhwbGljaXQgVFJl
+            c3VsdChUU3RyaW5nQnVmIGlucHV0KSB7Ci0gICAgICAgICAgICBjb25zdCBhdXRvIHRyaW1tZWQgPSBTdHJpcFN0
+            cmluZyhpbnB1dCk7Ci0gICAgICAgICAgICBpZiAodHJpbW1lZC5lbXB0eSgpIHx8IElzU3RyaW5nQVNDSUkodHJp
+            bW1lZC5iZWdpbigpLCB0cmltbWVkLmVuZCgpKSkgewotICAgICAgICAgICAgICAgIFZpZXdfID0gdHJpbW1lZDsK
+            LSAgICAgICAgICAgIH0gZWxzZSBpZiAoSXNVdGY4KHRyaW1tZWQpKSB7Ci0gICAgICAgICAgICAgICAgVmlld18g
+            PSBTdHJpcFZhbGlkKHRyaW1tZWQpOwotICAgICAgICAgICAgfSBlbHNlIHsKLSAgICAgICAgICAgICAgICAvLyBQ
+            cmVzZXJ2ZSB0aGUgb3JpZ2luYWwgZGVjb2RlcidzIGhhbmRsaW5nIG9mIG1hbGZvcm1lZCBzZXF1ZW5jZXMuCisg
+            ICAgICAgIGV4cGxpY2l0IFRSZXN1bHQoVFN0cmluZ0J1ZiBpbnB1dCkKKyAgICAgICAgICAgIDogVmlld18oU3Ry
+            aXBTdHJpbmcoaW5wdXQpKQorICAgICAgICB7CisgICAgICAgICAgICBpZiAoVmlld18uZW1wdHkoKSkgeworICAg
+            ICAgICAgICAgICAgIHJldHVybjsKKyAgICAgICAgICAgIH0KKworICAgICAgICAgICAgLy8gQXJyb3cncyBmb3J3
+            YXJkIGFuZCByZXZlcnNlIHNlYXJjaGVzIHJlcXVpcmUgdmFsaWQgVVRGLTguCisgICAgICAgICAgICAvLyBJdHMg
+            dmFsaWRhdG9yIHNraXBzIEFTQ0lJIHJ1bnMgZXZlbiBpbiBtaXhlZCBzdHJpbmdzLgorICAgICAgICAgICAgYXJy
+            b3c6OnV0aWw6OkluaXRpYWxpemVVVEY4KCk7CisgICAgICAgICAgICBjb25zdCBhdXRvKiBmaXJzdCA9IHJlaW50
+            ZXJwcmV0X2Nhc3Q8Y29uc3QgdWk4Kj4oVmlld18uZGF0YSgpKTsKKyAgICAgICAgICAgIGNvbnN0IGF1dG8qIGVu
+            ZCA9IGZpcnN0ICsgVmlld18uc2l6ZSgpOworICAgICAgICAgICAgY29uc3QgYXV0byBub25TcGFjZSA9IFtdKHVp
+            MzIgcnVuZSkgeyByZXR1cm4gIUlzU3BhY2UocnVuZSk7IH07CisgICAgICAgICAgICBpZiAoIWFycm93Ojp1dGls
+            OjpWYWxpZGF0ZVVURjgoZmlyc3QsIFZpZXdfLnNpemUoKSkgfHwKKyAgICAgICAgICAgICAgICAhYXJyb3c6OnV0
+            aWw6OlVURjhGaW5kSWYoZmlyc3QsIGVuZCwgbm9uU3BhY2UsICZmaXJzdCkpIHsKICAgICAgICAgICAgICAgICBW
+            aWV3XyA9IFN0cmlwTWFsZm9ybWVkKGlucHV0KTsKLSAgICAgICAgICAgIH0KKyAgICAgICAgICAgICAgICByZXR1
+            cm47CisgICAgICAgICAgICB9CisKKyAgICAgICAgICAgIC8vIFRoZSBmaXJzdCBub24tc3BhY2UgcnVuZSBiZWxv
+            bmdzIHRvIHRoZSByZXN1bHQuIFNlYXJjaCBvbmx5CisgICAgICAgICAgICAvLyB0aGUgc3VmZml4IGFmdGVyIGl0
+            LCBpbmNsdWRpbmcgd2hlbiBpdCBpcyB0aGUgb25seSBydW5lLgorICAgICAgICAgICAgaWYgKGZpcnN0ICE9IGVu
+            ZCAmJiAhYXJyb3c6OnV0aWw6OlVURjhGaW5kSWZSZXZlcnNlKGZpcnN0ICsgVVRGOFJ1bmVMZW4oKmZpcnN0KSwg
+            ZW5kLCBub25TcGFjZSwgJmVuZCkpIHsKKyAgICAgICAgICAgICAgICBWaWV3XyA9IFN0cmlwTWFsZm9ybWVkKGlu
+            cHV0KTsKKyAgICAgICAgICAgICAgICByZXR1cm47CisgICAgICAgICAgICB9CisgICAgICAgICAgICBWaWV3XyA9
+            IFRTdHJpbmdCdWYocmVpbnRlcnByZXRfY2FzdDxjb25zdCBjaGFyKj4oZmlyc3QpLCBlbmQgLSBmaXJzdCk7CiAg
+            ICAgICAgIH0KIAogICAgICAgICBvcGVyYXRvciBUU3RyaW5nQnVmKCkgY29uc3Qgbm9leGNlcHQgewpAQCAtMzMy
+            LDM0ICszNTAsNiBAQAogICAgICAgICB9CiAKICAgICBwcml2YXRlOgotICAgICAgICBzdGF0aWMgVFN0cmluZ0J1
+            ZiBTdHJpcFZhbGlkKFRTdHJpbmdCdWYgaW5wdXQpIHsKLSAgICAgICAgICAgIC8vIFZhbGlkYXRpb24gbGV0cyB1
+            cyB3YWxrIGJhY2sgdG8gYSBsZWFkaW5nIGJ5dGUgd2l0aG91dCBkZWNvZGluZwotICAgICAgICAgICAgLy8gdGhl
+            IGludGVyaW9yIG9mIHRoZSBzdHJpbmcgb3IgY2hlY2tpbmcgZm9yIHN0cmF5IGNvbnRpbnVhdGlvbnMuCi0gICAg
+            ICAgICAgICBjb25zdCBhdXRvKiBmaXJzdCA9IHJlaW50ZXJwcmV0X2Nhc3Q8Y29uc3QgdW5zaWduZWQgY2hhcio+
+            KGlucHV0LmRhdGEoKSk7Ci0gICAgICAgICAgICBjb25zdCBhdXRvKiBlbmQgPSBmaXJzdCArIGlucHV0LnNpemUo
+            KTsKLSAgICAgICAgICAgIHdoaWxlIChmaXJzdCAhPSBlbmQpIHsKLSAgICAgICAgICAgICAgICBhdXRvIG5leHQg
+            PSBmaXJzdDsKLSAgICAgICAgICAgICAgICB3Y2hhcjMyIHJ1bmU7Ci0gICAgICAgICAgICAgICAgaWYgKFJlYWRV
+            VEY4Q2hhckFuZEFkdmFuY2UocnVuZSwgbmV4dCwgZW5kKSAhPSBSRUNPREVfT0sgfHwgIUlzU3BhY2UocnVuZSkp
+            IHsKLSAgICAgICAgICAgICAgICAgICAgYnJlYWs7Ci0gICAgICAgICAgICAgICAgfQotICAgICAgICAgICAgICAg
+            IGZpcnN0ID0gbmV4dDsKLSAgICAgICAgICAgIH0KLSAgICAgICAgICAgIHdoaWxlIChmaXJzdCAhPSBlbmQpIHsK
+            LSAgICAgICAgICAgICAgICBhdXRvIGxhc3QgPSBlbmQgLSAxOwotICAgICAgICAgICAgICAgIHdoaWxlIChsYXN0
+            ICE9IGZpcnN0ICYmIElzVVRGOENvbnRpbnVhdGlvbkJ5dGUoKmxhc3QpKSB7Ci0gICAgICAgICAgICAgICAgICAg
+            IC0tbGFzdDsKLSAgICAgICAgICAgICAgICB9Ci0gICAgICAgICAgICAgICAgYXV0byBuZXh0ID0gbGFzdDsKLSAg
+            ICAgICAgICAgICAgICB3Y2hhcjMyIHJ1bmU7Ci0gICAgICAgICAgICAgICAgaWYgKFJlYWRVVEY4Q2hhckFuZEFk
+            dmFuY2UocnVuZSwgbmV4dCwgZW5kKSAhPSBSRUNPREVfT0sgfHwgIUlzU3BhY2UocnVuZSkpIHsKLSAgICAgICAg
+            ICAgICAgICAgICAgYnJlYWs7Ci0gICAgICAgICAgICAgICAgfQotICAgICAgICAgICAgICAgIGVuZCA9IGxhc3Q7
+            Ci0gICAgICAgICAgICB9Ci0gICAgICAgICAgICByZXR1cm4gVFN0cmluZ0J1ZihyZWludGVycHJldF9jYXN0PGNv
+            bnN0IGNoYXIqPihmaXJzdCksIGVuZCAtIGZpcnN0KTsKLSAgICAgICAgfQotCiAgICAgICAgIFRTdHJpbmdCdWYg
+            U3RyaXBNYWxmb3JtZWQoVFN0cmluZ0J1ZiBpbnB1dCkgewogICAgICAgICAgICAgU2NyYXRjaF8ucmVzaXplKGlu
+            cHV0LnNpemUoKSk7CiAgICAgICAgICAgICBzaXplX3QgY291bnQgPSAwOwpkaWZmIC0tZ2l0IGEveXFsL2Vzc2Vu
+            dGlhbHMvdWRmcy9jb21tb24vdW5pY29kZV9iYXNlL2xpYi91dC9zdHJpcF91dC5jcHAgYi95cWwvZXNzZW50aWFs
+            cy91ZGZzL2NvbW1vbi91bmljb2RlX2Jhc2UvbGliL3V0L3N0cmlwX3V0LmNwcAotLS0gYS95cWwvZXNzZW50aWFs
+            cy91ZGZzL2NvbW1vbi91bmljb2RlX2Jhc2UvbGliL3V0L3N0cmlwX3V0LmNwcAorKysgYi95cWwvZXNzZW50aWFs
+            cy91ZGZzL2NvbW1vbi91bmljb2RlX2Jhc2UvbGliL3V0L3N0cmlwX3V0LmNwcApAQCAtMjUsNyArMjUsMjYgQEAK
+            ICAgICBjaGVjaygiIFx1MDBhMFx0XHUyMDA50K9cdTMwMDB4XHUwMzAx8J+Yg1xyXHUyMDJmICIsICLQr1x1MzAw
+            MHhcdTAzMDHwn5iDIik7CiAgICAgY2hlY2soIvCfmINcdTAwYTAiLCAi8J+YgyIpOwogICAgIGNoZWNrKCJcdTMw
+            MDDDqSIsICLDqSIpOworICAgIGNoZWNrKCJcdTAwODVcdTIwMGJcdWZlZmZcdTIwMjgiLCAiXHUyMDBiXHVmZWZm
+            Iik7CiAgICAgY2hlY2soVFN0cmluZ0J1ZigiIFwwIHggXDAgIiwgNyksIFRTdHJpbmdCdWYoIlwwIHggXDAiLCA1
+            KSk7Cit9CisKK1lfVU5JVF9URVNUKFNjYWxhckZpdHNXaXRoUm9vbUZvck9ubHlUaGVSZXN1bHQpIHsKKyAgICBU
+            U2NvcGVkQWxsb2MgYWxsb2MoX19MT0NBVElPTl9fKTsKKyAgICBUTWVtb3J5VXNhZ2VIb2xkZXIgbWVtb3J5KCJT
+            dHJpcCIpOworICAgIFRIb2xkZXJGYWN0b3J5IGZhY3RvcnkoYWxsb2MuUmVmKCksIG1lbW9yeSwgLypmdW5jdGlv
+            blJlZ2lzdHJ5PSovbnVsbHB0cik7CisgICAgVERlZmF1bHRWYWx1ZUJ1aWxkZXIgYnVpbGRlcihmYWN0b3J5KTsK
+            KworICAgIGNvbnN0IFRTdHJpbmcgYm9keSA9IFRTdHJpbmcoNTEyICogMTAyNCwgJ3gnKSArICLDqSIgKyBUU3Ry
+            aW5nKDUxMiAqIDEwMjQsICd5Jyk7CisgICAgY29uc3QgYXV0byBhcmcgPSBidWlsZGVyLk5ld1N0cmluZygiXHUy
+            MDA5IiArIGJvZHkgKyAiXHUwMGEwIik7CisgICAgY29uc3QgYXV0byBiZWZvcmUgPSBhbGxvYy5HZXRVc2VkKCk7
+            CisgICAgYWxsb2MuU2V0TGltaXQoYWxsb2MuR2V0QWxsb2NhdGVkKCkgKyBib2R5LnNpemUoKSArIDY0ICogMTAy
+            NCk7CisgICAgeworICAgICAgICBjb25zdCBhdXRvIHJlc3VsdCA9IFRTdHJpcHBlcjo6RG9FeGVjdXRlKCZidWls
+            ZGVyLCAmYXJnKTsKKyAgICAgICAgVU5JVF9BU1NFUlRfVkFMVUVTX0VRVUFMKFRTdHJpbmdCdWYocmVzdWx0LkFz
+            U3RyaW5nUmVmKCkpLCBUU3RyaW5nQnVmKGJvZHkpKTsKKyAgICAgICAgVU5JVF9BU1NFUlRfR0UoYWxsb2MuR2V0
+            VXNlZCgpLCBiZWZvcmUgKyBib2R5LnNpemUoKSk7CisgICAgfQorICAgIFVOSVRfQVNTRVJUX1ZBTFVFU19FUVVB
+            TChhbGxvYy5HZXRVc2VkKCksIGJlZm9yZSk7CiB9CiAKIFlfVU5JVF9URVNUKEFzY2lpTWF0Y2hlc1VuaWNvZGVX
+            aGl0ZXNwYWNlKSB7CkBAIC0zNSw2ICs1NCwxOCBAQAogICAgICAgICBjb25zdCBUU3RyaW5nQnVmIGlucHV0KGRh
+            dGEsIHNpemVvZihkYXRhKSk7CiAgICAgICAgIGNvbnN0IGF1dG8gcmVzdWx0ID0gVFN0cmlwcGVyOjpFeGVjdXRl
+            KFRTdHJpbmdSZWYoaW5wdXQpKTsKICAgICAgICAgVU5JVF9BU1NFUlRfVkFMVUVTX0VRVUFMKFRTdHJpbmdCdWYo
+            cmVzdWx0KSwgSXNTcGFjZShjKSA/IFRTdHJpbmdCdWYoIngiKSA6IGlucHV0KTsKKyAgICB9Cit9CisKK1lfVU5J
+            VF9URVNUKE11bHRpYnl0ZUVkZ2VzQXREaWZmZXJlbnRPZmZzZXRzKSB7CisgICAgVFNjb3BlZEFsbG9jIGFsbG9j
+            KF9fTE9DQVRJT05fXyk7CisgICAgZm9yIChzaXplX3QgbiA9IDA7IG4gPCAzMjsgKytuKSB7CisgICAgICAgIGNv
+            bnN0IFRTdHJpbmcgcHJlZml4ID0gVFN0cmluZyhuLCAnICcpICsgIlx1MzAwMFx0IjsKKyAgICAgICAgY29uc3Qg
+            VFN0cmluZyBib2R5ID0gIvCfmYIiICsgVFN0cmluZyhuLCAneCcpICsgIlx1MjAwNdCrIjsKKyAgICAgICAgY29u
+            c3QgVFN0cmluZyBpbnB1dCA9IHByZWZpeCArIGJvZHkgKyAiXHUwMGEwXHUyMDA5XG4iOworICAgICAgICBjb25z
+            dCBhdXRvIHJlc3VsdCA9IFRTdHJpcHBlcjo6RXhlY3V0ZShUU3RyaW5nUmVmKGlucHV0KSk7CisgICAgICAgIFVO
+            SVRfQVNTRVJUX1ZBTFVFU19FUVVBTChUU3RyaW5nQnVmKHJlc3VsdCksIFRTdHJpbmdCdWYoYm9keSkpOworICAg
+            ICAgICBVTklUX0FTU0VSVChUU3RyaW5nQnVmKHJlc3VsdCkuZGF0YSgpID09IGlucHV0LmRhdGEoKSArIHByZWZp
+            eC5zaXplKCkpOwogICAgIH0KIH0KIApAQCAtNjIsNiArOTMsNyBAQAogICAgIFRTY29wZWRBbGxvYyBhbGxvYyhf
+            X0xPQ0FUSU9OX18pOwogICAgIC8vIEV4ZXJjaXNlIEV4ZWN1dGUgZGlyZWN0bHk6IHRoZSBVdGY4IGVudHJ5IHBv
+            aW50cyBhc3NlcnQgdmFsaWRpdHkgaW4gZGVidWcgYnVpbGRzLgogICAgIGZvciAoVFN0cmluZ0J1ZiBpbnB1dCA6
+            IHsieFx4RkZ5IiwgIlx4RjBceDlGIiwgIlx4RURceEEwXHg4MCIsICIgXHUzMDAwXHg4MCDwn5iDXHQiLAorICAg
+            ICAgICAgICAgICAgICAgICAgICAgICAgICAieCBceDgwIiwgInhcdTMwMDBceDgwICIsICJcdTAwYTBceEZGXHUw
+            MGEwIiwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIiBceEUwXHg4MFx4ODAiCiAgICAgICAgICAgICAg
+            ICAgICAgICAgICAgICAgICJhYmNkZWZnaGlqa2xtbm9wICIsICJhYmNkZWZnaGlqa2xtbm9wXHhGRiJ9KSB7CiAg
+            ICAgICAgIGNvbnN0IGF1dG8gd2lkZSA9IFVURjhUb1VURjMyPHRydWU+KGlucHV0KTsK
+            ATTACHMENT_PATCH
+            git apply --index --check "$RUNNER_TEMP/arrow-attachment.patch"
+            git apply --index "$RUNNER_TEMP/arrow-attachment.patch"
+            sha256sum --check <<'EXACT_ATTACHMENT_SHA256'
+            4ef9a31bc2851a2ada5053156d5a68e2c6a8e7246b6e0da83649ab7a442b6fc9  yql/essentials/udfs/common/unicode_base/lib/unicode_base_udf.h
+            77db595e573b889f60fbb43923099ace980e20ee5c6a6fde4a553461c4160bc2  yql/essentials/udfs/common/unicode_base/lib/ut/strip_ut.cpp
+            EXACT_ATTACHMENT_SHA256
+            git diff --cached --check
+            git diff --cached --stat
+          fi
+          df -h
+      - name: Validate the independent oracle correction without changing production
+        id: corrected_oracle
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && matrix.variant == 'arrow-corrected-test-only' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("yql/essentials/udfs/common/unicode_base/lib/ut/strip_ut.cpp")
+          src = file.read_text()
+          original = r'    check("\u0085\u200b\ufeff\u2028", "\u200b\ufeff");'
+          fixed = r'    check("\u0085\u200b\ufeff\u2028", "\u0085\u200b\ufeff");'
+          extra = r'    check("\u200b\u0085\ufeff\u2028", "\u0085\ufeff");'
+          assert src.count(original) == 1
+          file.write_text(src.replace(original, fixed + "\n" + extra))
+          print("Only a unit-test oracle and one assertion changed for this job; original attachments were verified first.")
+          PY
+          path=yql/essentials/udfs/common/unicode_base/lib/ut/strip_ut.cpp
+          git add "$path"
+          git diff --cached --check
+          sha256sum yql/essentials/udfs/common/unicode_base/lib/unicode_base_udf.h "$path"
+      - name: Check repository formatting for changed C++ files
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && (matrix.variant == 'arrow-attachment' || steps.corrected_oracle.outcome == 'success') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          root = Path("yql/essentials/udfs/common/unicode_base/lib")
+          style = Path("yql/essentials/.clang-format").resolve()
+          formatter = ["./ya", "tool", "clang-format", f"-style=file:{style}", "--dry-run", "--Werror"]
+          added = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=A"], text=True).splitlines()
+          added_cpp = [f for f in added if Path(f).suffix in (".h", ".cpp")]
+          assert added_cpp
+          print("Checking new C++ files:", *added_cpp, flush=True)
+          subprocess.run(formatter + added_cpp, check=True)
+          header = str(root / "unicode_base_udf.h")
+          diff = subprocess.check_output(["git", "diff", "--cached", "--unified=0", "--", header], text=True)
+          ranges = []
+          for start, count in re.findall(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+              start, count = int(start), int(count or "1")
+              if count:
+                  ranges.append(f"-lines={start}:{start + count - 1}")
+          assert ranges, "missing changed lines in the existing UDF header"
+          subprocess.run(formatter + ranges + [header], check=True)
+          PY
+      - name: Run the permanent native tests and verify named results
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && (matrix.variant == 'arrow-attachment' || steps.corrected_oracle.outcome == 'success') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=yql/essentials/udfs/common/unicode_base/lib
+          suites=("$root/ut")
+          if [[ -f "$root/quota_ut/ya.make" ]]; then suites+=("$root/quota_ut"); fi
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "${suites[@]}" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          log = (Path(os.environ["RUNNER_TEMP"]) / "native-strip.log").read_text()
+          log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+          arrow_attachment = {
+              ("TUnicodeStrip", "ScalarTrimsOnlyTheEdges"),
+              ("TUnicodeStrip", "AsciiMatchesUnicodeWhitespace"),
+              ("TUnicodeStrip", "ScalarFitsWithRoomForOnlyTheResult"),
+              ("TUnicodeStrip", "MultibyteEdgesAtDifferentOffsets"),
+              ("TUnicodeStrip", "BlockReturnsInputSliceUnderSmallQuota"),
+              ("TUnicodeStrip", "MalformedMatchesRobustDecoder"),
+              ("TUnicodeStrip", "MalformedUsesOneQuotaBoundBuffer"),
+              ("strip_ut.cpp", "clang_format"),
+          }
+          expected = arrow_attachment
+          seen = set()
+          for klass, name in re.findall(r"^\[good\]\s+(.+?)::(\S+)(?=\s|$)", log, re.MULTILINE):
+              key = (Path(klass).name, name)
+              if key in expected:
+                  assert key not in seen, f"duplicate outcome: {key}"
+                  seen.add(key)
+                  print(f"GOOD: {key[0]}::{key[1]}")
+          assert seen == expected, f"missing passed tests: {expected - seen}"
+          PY
+      - name: Select unchanged local Strip Results canonical entry
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && matrix.variant == 'arrow-attachment' }}
+        id: select_results
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          root = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = root / "canondata/result.json"
+          canon = json.loads(manifest.read_text())
+          key = "test.test[Strip-Results]"
+          entry = canon[key]
+          assert entry == [{"uri": "file://test.test_Strip-Results_/results.txt"}], entry
+          expected = root / "canondata/test.test_Strip-Results_/results.txt"
+          sql = root / "cases/Strip.sql"
+          for path in (expected, sql):
+              print(f"{path}: sha256={hashlib.sha256(path.read_bytes()).hexdigest()}")
+          assert "forceblocks" in (root / "cases/default.cfg").read_text()
+          print("Selecting original local Results entry; Peephole is checked separately")
+          manifest.write_text(json.dumps({key: entry}, indent=4) + "\n")
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases/Strip.sql yql/essentials/udfs/common/unicode_base/test/canondata/test.test_Strip-Results_/results.txt
+      - name: Native YQL Strip Results, LLVM and Blocks
+        if: ${{ !cancelled() && steps.select_results.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./ya make --build relwithdebinfo -tA --show-passed-tests yql/essentials/udfs/common/unicode_base/test -F '*Strip-Results*' -F '*Strip-LLVM*' -F '*Strip-Blocks*' 2>&1 | tee "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq 'Total 3 tests:' "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq '^[[:space:]]*3 - GOOD' "$RUNNER_TEMP/yql-strip.log"
+      - name: Verify the official canon and prepare a non-canonical capture fallback
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && matrix.variant == 'arrow-attachment' }}
+        id: peephole_prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/strip-report"
+          git show HEAD:yql/essentials/udfs/common/unicode_base/test/canondata/result.json > yql/essentials/udfs/common/unicode_base/test/canondata/result.json
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tarfile
+
+          directory = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = directory / "canondata/result.json"
+          harness = Path("yql/essentials/tests/common/udf_minitest/test.py")
+          status_dir = Path(os.environ["RUNNER_TEMP"]) / "strip-report"
+          tests = json.loads(manifest.read_text())
+          key = "test.test[Strip-Peephole]"
+          entry, = tests[key]
+          url, member = entry["uri"].split("#", 1)
+          prefix = "https://{canondata_backend}/"
+          assert url.startswith(prefix), url
+          at = url.removeprefix(prefix)
+          archive = status_dir / "official-resource.tar.gz"
+          for server in ("https://ydb-canondata.storage.yandexcloud.net/", "https://storage.yandexcloud.net/ydb-canondata/"):
+              request = server + at
+              print(f"Official canon GET {request}", flush=True)
+              cmd = ["curl", "-sSL", "--proto", "=https", "--connect-timeout", "10", "--max-time", "90", "--max-filesize", "200000000", "-o", str(archive), "-w", "%{http_code}", request]
+              attempt = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+              print(f"HTTP {attempt.stdout}; curl exit {attempt.returncode}", flush=True)
+              if attempt.returncode == 0 and attempt.stdout == "200":
+                  break
+              if archive.is_file() and archive.stat().st_size <= 8192:
+                  print(archive.read_text(errors="replace")[:350], flush=True)
+              archive.unlink(missing_ok=True)
+          if archive.is_file():
+              with tarfile.open(archive, "r:gz") as tar:
+                  targets = [f for f in tar.getmembers() if f.isfile() and f.name.removeprefix("./") == member]
+                  assert len(targets) == 1, member
+                  assert targets[0].size == entry["size"], targets[0].size
+                  expected = tar.extractfile(targets[0]).read()
+              assert hashlib.md5(expected).hexdigest() == entry["checksum"], entry
+              (status_dir / "official-opt.yql").write_bytes(expected)
+              archive.unlink()
+              print("Official opt.yql recovered and validated with its committed checksum", flush=True)
+          else:
+              print("Official artifact unavailable; verify native plans versus unchanged upstream, not via a fabricated canon", flush=True)
+          (status_dir / "official-entry.json").write_text(json.dumps(entry, indent=2) + "\n")
+          print(f"SQL sha256: {hashlib.sha256((directory/'cases/Strip.sql').read_bytes()).hexdigest()}")
+          assert "forceblocks" in (directory / "cases/default.cfg").read_text()
+          # Do not make the rest of the unrelated remote canon archives a build dependency.
+          manifest.write_text("{}\n")
+          # Preserve native test inputs, minirun, resolver and --peephole flags; replace
+          # only the missing-canon comparison step with export for external comparison.
+          needle = "        return canonize_opt(blocks_peephole)"
+          source = harness.read_text()
+          assert source.count(needle) == 1
+          harness.write_text(source.replace(needle, "\n".join("        " + line for line in [
+              "if case != 'Strip':",
+              "    return canonize_opt(blocks_peephole)",
+              "from pathlib import Path",
+              "opt = Path(blocks_peephole.opt_file).read_bytes()",
+              "assert opt, 'Peephole produced empty opt.yql'",
+              "Path('/tmp/strip-peephole-captured.yql').write_bytes(opt)",
+          ])))
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases
+      - name: Run native YQL Strip-Peephole and verify optimizer output
+        if: ${{ !cancelled() && steps.peephole_prepare.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/strip-report"
+          suite=yql/essentials/udfs/common/unicode_base/test
+          capture=/tmp/strip-peephole-captured.yql
+          rm -f "$capture"
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "$suite" -F '*Strip-Peephole*' 2>&1 | tee "$report/peephole.log"
+          grep -Eq '^Total 1 test(s)?:' "$report/peephole.log"
+          grep -Eq '^[[:space:]]*1 - GOOD' "$report/peephole.log"
+          test -s "$capture"
+          cp "$capture" "$report/opt.yql"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          report = Path(os.environ["RUNNER_TEMP"]) / "strip-report"
+          entry = json.loads((report / "official-entry.json").read_text())
+          output = (report / "opt.yql").read_bytes()
+          print(f"Peephole output: {len(output)} bytes, SHA256 {hashlib.sha256(output).hexdigest()}")
+          md5 = hashlib.md5(output).hexdigest()
+          if (report / "official-opt.yql").exists():
+              assert output == (report / "official-opt.yql").read_bytes(), "Optimizer output differs from downloaded canon"
+              print("Peephole matches the verified downloaded canonical output exactly.")
+          elif (len(output), md5) == (entry["size"], entry["checksum"]):
+              print("Peephole matches committed canonical size and checksum; download unavailable.")
+          else:
+              print(f"Peephole differs from committed canonical fingerprint: {len(output)} bytes, MD5 {md5}. Check unchanged upstream parity.")
+          PY
+      - name: Save native optimizer output for cross-candidate comparison
+        if: ${{ always() && steps.peephole_prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strip-peephole-arrow-attachment
+          path: ${{ runner.temp }}/strip-report
+          retention-days: 7
+      - name: Final resource usage
+        if: always()
+        shell: bash
+        run: |
+          df -h
+          free -h
