@@ -1,0 +1,157 @@
+name: Unicode Strip Peephole standalone regression (#62603)
+
+on:
+  push:
+    branches:
+      - ci/unicode-strip-peephole-62603
+    paths:
+      - '.github/workflows/unicode-strip-peephole-62603.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-strip-peephole-62603
+  cancel-in-progress: false
+
+jobs:
+  peephole:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Prepare unchanged current upstream and reviewed patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=a3f7297d8f7d600d84f575ab81280c7392729def
+          git fetch --no-tags --depth=2 origin "$candidate"
+          git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/strip.patch"
+          test -s "$RUNNER_TEMP/strip.patch"
+          git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git main
+          git switch --detach FETCH_HEAD
+          echo "Upstream base: $(git rev-parse HEAD)"
+          git apply --index --check "$RUNNER_TEMP/strip.patch"
+          df -h
+      - name: Verify the official canon and prepare a non-canonical capture fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/strip-report"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tarfile
+
+          directory = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = directory / "canondata/result.json"
+          harness = Path("yql/essentials/tests/common/udf_minitest/test.py")
+          status_dir = Path(os.environ["RUNNER_TEMP"]) / "strip-report"
+          tests = json.loads(manifest.read_text())
+          key = "test.test[Strip-Peephole]"
+          entry, = tests[key]
+          url, member = entry["uri"].split("#", 1)
+          prefix = "https://{canondata_backend}/"
+          assert url.startswith(prefix), url
+          at = url.removeprefix(prefix)
+          archive = status_dir / "official-resource.tar.gz"
+          for server in ("https://ydb-canondata.storage.yandexcloud.net/", "https://storage.yandexcloud.net/ydb-canondata/"):
+              request = server + at
+              print(f"Official canon GET {request}", flush=True)
+              cmd = ["curl", "-sSL", "--proto", "=https", "--connect-timeout", "10", "--max-time", "90", "--max-filesize", "200000000", "-o", str(archive), "-w", "%{http_code}", request]
+              attempt = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+              print(f"HTTP {attempt.stdout}; curl exit {attempt.returncode}", flush=True)
+              if attempt.returncode == 0 and attempt.stdout == "200":
+                  break
+              if archive.is_file() and archive.stat().st_size <= 8192:
+                  print(archive.read_text(errors="replace")[:350], flush=True)
+              archive.unlink(missing_ok=True)
+          if archive.is_file():
+              with tarfile.open(archive, "r:gz") as tar:
+                  targets = [f for f in tar.getmembers() if f.isfile() and f.name.removeprefix("./") == member]
+                  assert len(targets) == 1, member
+                  assert targets[0].size == entry["size"], targets[0].size
+                  expected = tar.extractfile(targets[0]).read()
+              assert hashlib.md5(expected).hexdigest() == entry["checksum"], entry
+              (status_dir / "official-opt.yql").write_bytes(expected)
+              archive.unlink()
+              print("Official opt.yql recovered and validated with its committed checksum", flush=True)
+          else:
+              print("Official artifact unavailable; verify native plans versus unchanged upstream, not via a fabricated canon", flush=True)
+          (status_dir / "official-entry.json").write_text(json.dumps(entry, indent=2) + "\n")
+          print(f"SQL sha256: {hashlib.sha256((directory/'cases/Strip.sql').read_bytes()).hexdigest()}")
+          assert "forceblocks" in (directory / "cases/default.cfg").read_text()
+          # Do not make the rest of the unrelated remote canon archives a build dependency.
+          manifest.write_text("{}\n")
+          # Preserve native test inputs, minirun, resolver and --peephole flags; replace
+          # only the missing-canon comparison step with export for external comparison.
+          needle = "        return canonize_opt(blocks_peephole)"
+          source = harness.read_text()
+          assert source.count(needle) == 1
+          harness.write_text(source.replace(needle, "\n".join("        " + line for line in [
+              "if case != 'Strip':",
+              "    return canonize_opt(blocks_peephole)",
+              "from pathlib import Path",
+              "opt = Path(blocks_peephole.opt_file).read_bytes()",
+              "assert opt, 'Peephole produced empty opt.yql'",
+              "Path('/tmp/strip-peephole-captured.yql').write_bytes(opt)",
+          ])))
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases
+      - name: Compare native Peephole output of unchanged upstream and the reviewed fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/strip-report"
+          suite=yql/essentials/udfs/common/unicode_base/test
+          run_one() {
+            phase="$1"
+            capture="/tmp/strip-peephole-captured.yql"
+            rm -f "$capture"
+            ./ya make --build relwithdebinfo -tA "$suite" -F '*Strip-Peephole*' 2>&1 | tee "$report/$phase.log"
+            grep -Eq '^Total 1 test(s)?:' "$report/$phase.log"
+            grep -Eq '^[[:space:]]*1 - GOOD' "$report/$phase.log"
+            test -s "$capture"
+            cp "$capture" "$report/$phase-opt.yql"
+            sha256sum "$report/$phase-opt.yql"
+          }
+          run_one upstream
+          git apply --index "$RUNNER_TEMP/strip.patch"
+          git diff --cached --check
+          git diff --exit-code HEAD -- "$suite/cases"
+          run_one fixed
+          cmp "$report/upstream-opt.yql" "$report/fixed-opt.yql"
+          echo 'Native YQL Strip-Peephole optimizer output: exact byte match between unchanged upstream and fix.'
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          report = Path(os.environ['RUNNER_TEMP']) / 'strip-report'
+          entry = json.loads((report/'official-entry.json').read_text())
+          output = (report/'fixed-opt.yql').read_bytes()
+          md5 = hashlib.md5(output).hexdigest()
+          print(f"Fixed output: {len(output)} bytes, MD5 {md5}")
+          print(f"Official manifest: {entry['size']} bytes, MD5 {entry['checksum']}")
+          if (report/'official-opt.yql').exists():
+              assert output == (report/'official-opt.yql').read_bytes(), 'Fixed plan differs byte-for-byte from downloaded official canon'
+              print('Fixed plan exactly matches the verified official canonical file.')
+          elif (len(output), md5) == (entry['size'], entry['checksum']):
+              print('Fixed plan also matches the official committed size and checksum; download remains unavailable.')
+          else:
+              print('Only unchanged-upstream parity established; official canon was not verified.')
+          PY
+      - name: Upload diagnostic outputs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unicode-strip-peephole-baseline-and-fix
+          path: ${{ runner.temp }}/strip-report
+          retention-days: 7
