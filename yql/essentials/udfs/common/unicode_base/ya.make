@@ -22,5 +22,7 @@ INCLUDE(ya.make.inc)
 END()
 
 RECURSE_FOR_TESTS(
+    lib/quota_ut
+    lib/ut
     test
 )
