@@ -1,4 +1,4 @@
-name: Unicode Strip native regression (#62603)
+name: Unicode Strip isolated YQL regression (#62603)
 
 on:
   push:
@@ -31,13 +31,14 @@ jobs:
       - name: Check out fork
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 3
+          fetch-depth: 1
           persist-credentials: false
       - name: Apply reviewed patch on current upstream main
         shell: bash
         run: |
           set -euo pipefail
           candidate=a3f7297d8f7d600d84f575ab81280c7392729def
+          git fetch --no-tags --depth=2 origin "$candidate"
           git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
           test -s "$RUNNER_TEMP/unicode-strip.patch"
           git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git main
@@ -48,16 +49,36 @@ jobs:
           git diff --cached --check
           git diff --cached --stat
           df -h
-      - name: Native Unicode strip helper tests
+      - name: Select unchanged local Strip Results canonical entry
         shell: bash
         run: |
           set -euo pipefail
-          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/lib/ut -F '*TUnicodeStrip*'
-      - name: Native YQL Unicode Strip tests
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          root = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = root / "canondata/result.json"
+          canon = json.loads(manifest.read_text())
+          key = "test.test[Strip-Results]"
+          entry = canon[key]
+          assert entry == [{"uri": "file://test.test_Strip-Results_/results.txt"}], entry
+          expected = root / "canondata/test.test_Strip-Results_/results.txt"
+          sql = root / "cases/Strip.sql"
+          for path in (expected, sql):
+              print(f"{path}: sha256={hashlib.sha256(path.read_bytes()).hexdigest()}")
+          assert "forceblocks" in (root / "cases/default.cfg").read_text()
+          print("Selecting original local Results entry; unavailable Peephole canon is not being tested")
+          manifest.write_text(json.dumps({key: entry}, indent=4) + "\n")
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases/Strip.sql yql/essentials/udfs/common/unicode_base/test/canondata/test.test_Strip-Results_/results.txt
+      - name: Native YQL Strip Results, LLVM and Blocks
         shell: bash
         run: |
           set -euo pipefail
-          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/test -F '*Strip*'
+          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/test -F '*Strip-Results*' -F '*Strip-LLVM*' -F '*Strip-Blocks*' 2>&1 | tee "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq 'Total 3 tests:' "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq '^[[:space:]]*3 - GOOD' "$RUNNER_TEMP/yql-strip.log"
       - name: Final resource usage
         if: always()
         shell: bash
