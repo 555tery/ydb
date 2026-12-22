@@ -1,0 +1,66 @@
+name: Unicode Strip native regression (#62603)
+
+on:
+  push:
+    branches:
+      - ci/unicode-strip-62603
+    paths:
+      - '.github/workflows/unicode-strip-62603.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-strip-62603
+  cancel-in-progress: true
+
+jobs:
+  native-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Verify access to build registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          df -h
+          free -h
+          getent ahostsv4 devtools-registry.s3.yandex.net
+          curl --fail --silent --show-error --location --head --connect-timeout 10 --max-time 30 https://devtools-registry.s3.yandex.net/14221220914 || echo 'Registry HEAD probe failed; ya will attempt its own download.'
+      - name: Check out fork
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Apply reviewed patch on current upstream main
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=a3f7297d8f7d600d84f575ab81280c7392729def
+          git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
+          test -s "$RUNNER_TEMP/unicode-strip.patch"
+          git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git main
+          git switch --detach FETCH_HEAD
+          echo "Upstream base: $(git rev-parse HEAD)"
+          git apply --index --check "$RUNNER_TEMP/unicode-strip.patch"
+          git apply --index "$RUNNER_TEMP/unicode-strip.patch"
+          git diff --cached --check
+          git diff --cached --stat
+          df -h
+      - name: Native Unicode strip helper tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/lib/ut -F '*TUnicodeStrip*'
+      - name: Native YQL Unicode Strip tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/test -F '*Strip*'
+      - name: Final resource usage
+        if: always()
+        shell: bash
+        run: |
+          df -h
+          free -h
