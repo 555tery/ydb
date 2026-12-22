@@ -1,0 +1,87 @@
+name: Unicode Strip independent checks
+on:
+  push:
+    branches: [codex/62603-strip-ci]
+permissions:
+  contents: read
+
+env:
+  CANDIDATE: 7c1bb0119cd75e4c5d3e3cb42a3f618b49df7288
+  UDF: yql/essentials/udfs/common/unicode_base
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [native, yql]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check out exact candidate
+        run: |
+          cp -r .github/strip-bench "$RUNNER_TEMP/"
+          git fetch --no-tags --depth=2 origin "$CANDIDATE"
+          git switch --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --check HEAD^ HEAD
+          git diff --stat HEAD^ HEAD
+          df -h .
+      - name: Check changed lines using YQL formatting
+        if: matrix.suite == 'native'
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess, re
+          root = pathlib.Path(os.environ["UDF"]) / 'lib'
+          for path in (root/'unicode_base_udf.h', root/'ut/strip_ut.cpp'):
+              patch = subprocess.check_output(['git','diff','--unified=0','HEAD^','HEAD','--',path],text=True)
+              args = []
+              for a,b in re.findall(r'^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@', patch, re.M):
+                  if int(b or 1):
+                      args.append(f'-lines={a}:{int(a)+int(b or 1)-1}')
+              subprocess.check_call(['./ya','tool','clang-format','-style=file:yql/essentials/.clang-format','--dry-run','--Werror',*args,path])
+          PY
+      - name: Run unit tests with the MiniKQL allocator
+        if: matrix.suite == 'native' && !cancelled()
+        run: |
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "$UDF/lib/ut" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -100
+          for name in ScalarTrimsOnlyTheEdges AsciiMatchesUnicodeWhitespace BlockReturnsInputSliceUnderSmallQuota MalformedMatchesRobustDecoder MalformedUsesOneQuotaBoundBuffer; do
+            grep -F "[good] TUnicodeStrip::$name " "$RUNNER_TEMP/unit.log"
+          done
+      - name: Compare against the upstream implementation
+        if: matrix.suite == 'native' && !cancelled()
+        run: |
+          cp -r "$RUNNER_TEMP/strip-bench" "$UDF/lib/strip-bench"
+          ./ya make --build relwithdebinfo "$UDF/lib/strip-bench" 2>&1 | tail -80
+          "$UDF/lib/strip-bench/strip_bench"
+      - name: Select the repository's local Results reference
+        if: matrix.suite == 'yql'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,json
+          folder = Path(os.environ["UDF"]) / "test"
+          path = folder / 'canondata/result.json'
+          key = 'test.test[Strip-Results]'
+          ref = json.loads(path.read_text())[key]
+          assert ref == [{'uri':'file://test.test_Strip-Results_/results.txt'}]
+          assert 'forceblocks' in (folder/'cases/default.cfg').read_text()
+          path.write_text(json.dumps({key:ref}))
+          PY
+          git diff --exit-code -- "$UDF/test/cases" "$UDF/test/canondata/test.test_Strip-Results_/results.txt"
+      - name: Verify Strip Results, LLVM and Blocks
+        if: matrix.suite == 'yql'
+        run: |
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "$UDF/test" -F '*Strip-Results*' -F '*Strip-LLVM*' -F '*Strip-Blocks*' 2>&1 | tee "$RUNNER_TEMP/yql.log" | tail -80
+          grep -E 'Total 3 tests:' "$RUNNER_TEMP/yql.log"
+          grep -E '^[[:space:]]*3 - GOOD' "$RUNNER_TEMP/yql.log"
+      - name: Disk usage
+        if: always()
+        run: df -h .
