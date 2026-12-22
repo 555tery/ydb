@@ -1,4 +1,4 @@
-name: Unicode Strip isolated YQL regression (#62603)
+name: Unicode Strip contribution regression (#62603)
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          candidate=a3f7297d8f7d600d84f575ab81280c7392729def
+          candidate=723a7e5bb77c4adecf6507f69bcd74aff571cfa5
           git fetch --no-tags --depth=2 origin "$candidate"
           git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
           test -s "$RUNNER_TEMP/unicode-strip.patch"
@@ -49,6 +49,14 @@ jobs:
           git diff --cached --check
           git diff --cached --stat
           df -h
+      - name: Run the permanent native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=yql/essentials/udfs/common/unicode_base/lib
+          ./ya make --build relwithdebinfo -tA "$root/ut" "$root/quota_ut" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
+          grep -Eq '^Total 6 tests:' "$RUNNER_TEMP/native-strip.log"
+          grep -Eq '^[[:space:]]*6 - GOOD' "$RUNNER_TEMP/native-strip.log"
       - name: Select unchanged local Strip Results canonical entry
         shell: bash
         run: |
