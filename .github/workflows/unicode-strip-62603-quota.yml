@@ -1,0 +1,143 @@
+name: Unicode Strip tracked MiniKQL quota (#62603)
+
+on:
+  push:
+    branches: [ci/unicode-strip-62603-quota]
+    paths: ['.github/workflows/unicode-strip-62603-quota.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-strip-62603-quota
+  cancel-in-progress: true
+
+jobs:
+  native-quota:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Prepare candidate against current upstream main
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=a3f7297d8f7d600d84f575ab81280c7392729def
+          git fetch --no-tags --depth=2 origin "$candidate"
+          git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
+          test -s "$RUNNER_TEMP/unicode-strip.patch"
+          git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git main
+          git switch --detach FETCH_HEAD
+          echo "Upstream base: $(git rev-parse HEAD)"
+          git apply --index --check "$RUNNER_TEMP/unicode-strip.patch"
+      - name: Materialize native quota regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=yql/essentials/udfs/common/unicode_base/lib/quota_ut
+          mkdir -p "$target"
+          cat > "$target/ya.make" <<'YA'
+          UNITTEST()
+          
+          SRCS(unicode_strip_quota_ut.cpp)
+          
+          PEERDIR(
+              yql/essentials/minikql
+              yql/essentials/public/udf/service/exception_policy
+              yql/essentials/sql/pg_dummy
+              yql/essentials/udfs/common/unicode_base/lib
+          )
+          
+          YQL_LAST_ABI_VERSION()
+          
+          END()
+          YA
+          cat > "$target/unicode_strip_quota_ut.cpp" <<'CPP'
+          #include <yql/essentials/minikql/mkql_alloc.h>
+          #include <yql/essentials/udfs/common/unicode_base/lib/unicode_base_udf.h>
+          
+          #include <library/cpp/testing/unittest/registar.h>
+          
+          using NKikimr::NMiniKQL::TScopedAlloc;
+          using NYql::NUdf::TBlockItem;
+          using NYql::NUdf::TStringRef;
+          
+          Y_UNIT_TEST_SUITE(TUnicodeStripScopedQuota) {
+              Y_UNIT_TEST(ValidUsesInputViewWithoutScratch) {
+                  const TString payload(256 * 1024, 'x');
+                  const TString input = "\xC2\xA0" + payload + "\xE3\x80\x80";
+                  TScopedAlloc alloc(__LOCATION__);
+                  const auto before = alloc.GetAllocated();
+                  alloc.SetLimit(before + 128 * 1024);
+                  bool called = false;
+                  TStripper::BlockDoExecute(TBlockItem(TStringRef(input.data(), input.size())), [&](TBlockItem item) {
+                      const auto result = item.AsStringRef();
+                      UNIT_ASSERT_VALUES_EQUAL(TStringBuf(result), TStringBuf(payload));
+                      UNIT_ASSERT_C(result.Data() == input.data() + 2, "Strip did not pass the trimmed input view");
+                      called = true;
+                  });
+                  UNIT_ASSERT(called);
+                  UNIT_ASSERT_VALUES_EQUAL(alloc.GetPeakAllocated(), before);
+              }
+          
+          #if __has_include(<yql/essentials/udfs/common/unicode_base/lib/unicode_strip.h>)
+              Y_UNIT_TEST(FallbackChargesAndReleasesScratch) {
+                  TString input(256 * 1024, 'x');
+                  input[0] = '\xFF';
+                  TScopedAlloc alloc(__LOCATION__);
+                  const auto used = alloc.GetUsed();
+                  alloc.SetLimit(alloc.GetAllocated() + 4 * 1024 * 1024);
+                  {
+                      TStripper::TBuffer scratch;
+                      const auto result = NYql::NUnicodeBase::StripUtf8(input, scratch);
+                      UNIT_ASSERT(!result.empty());
+                      UNIT_ASSERT(result.data() == scratch.data());
+                      UNIT_ASSERT_GE(alloc.GetUsed(), used + scratch.capacity());
+                      UNIT_ASSERT_GE(alloc.GetPeakUsed(), used + input.size() * sizeof(wchar32));
+                  }
+                  UNIT_ASSERT_VALUES_EQUAL(alloc.GetUsed(), used);
+              }
+          
+              Y_UNIT_TEST(FallbackRespectsLimitAndUnwinds) {
+                  TString input(256 * 1024, 'x');
+                  input[0] = '\xFF';
+                  TScopedAlloc alloc(__LOCATION__);
+                  const auto used = alloc.GetUsed();
+                  alloc.SetLimit(alloc.GetAllocated() + input.size() * sizeof(wchar32) + input.size() / 2);
+                  const auto trim = [&] {
+                      TStripper::TBuffer scratch;
+                      NYql::NUnicodeBase::StripUtf8(input, scratch);
+                  };
+                  UNIT_ASSERT_EXCEPTION(trim(), NKikimr::TMemoryLimitExceededException);
+                  UNIT_ASSERT_GE(alloc.GetPeakUsed(), used + input.size() * sizeof(wchar32));
+                  UNIT_ASSERT_VALUES_EQUAL(alloc.GetUsed(), used);
+              }
+          #endif
+          }
+          CPP
+      - name: Native quota behavior with reviewed fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --index "$RUNNER_TEMP/unicode-strip.patch"
+          git diff --cached --check
+          ./ya make --build relwithdebinfo -tA yql/essentials/udfs/common/unicode_base/lib/quota_ut -F 'TUnicodeStripScopedQuota::*' 2>&1 | tee "$RUNNER_TEMP/quota-fixed.log"
+          grep -Eq '^Total 3 tests:' "$RUNNER_TEMP/quota-fixed.log"
+          grep -Eq '^[[:space:]]*3 - GOOD' "$RUNNER_TEMP/quota-fixed.log"
+      - name: Verify input view regression rejects unchanged implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --index --reverse "$RUNNER_TEMP/unicode-strip.patch"
+          git diff --cached --exit-code
+          set +e
+          ./ya make --build relwithdebinfo -tttA yql/essentials/udfs/common/unicode_base/lib/quota_ut -F 'TUnicodeStripScopedQuota::ValidUsesInputViewWithoutScratch' 2>&1 | tee "$RUNNER_TEMP/quota-original.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -Eq '^Total 1 test(s)?:' "$RUNNER_TEMP/quota-original.log"
+          grep -F 'Strip did not pass the trimmed input view' "$RUNNER_TEMP/quota-original.log"
