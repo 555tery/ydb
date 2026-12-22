@@ -16,11 +16,14 @@
 #include <util/string/subst.h>
 #include <util/charset/wide.h>
 #include <util/charset/utf8.h>
+#include <util/generic/noncopyable.h>
 #include <util/generic/scope.h>
 #include <util/string/strip.h>
 #include <util/string/ascii.h>
 #include <util/charset/unidata.h>
 #include <util/generic/ylimits.h>
+
+#include <vector>
 
 using namespace NYql;
 using namespace NUdf;
@@ -308,10 +311,78 @@ struct TReverser: public TOperationMixin<TReverser> {
 };
 
 struct TStripper: public TOperationMixin<TStripper> {
-    static TString Execute(TStringRef inputRef) {
-        const TUtf32String input = UTF8ToUTF32<true>(inputRef);
-        const auto& result = StripString(input, IsUnicodeSpaceAdapter(input.begin()));
-        return WideToUTF8(result);
+    // Both operation mixins keep the result alive until the builder or block sink
+    // has consumed the view. Only malformed input needs owned storage.
+    class TResult: private TNonCopyable {
+    public:
+        explicit TResult(TStringBuf input) {
+            const auto trimmed = StripString(input);
+            if (trimmed.empty() || IsStringASCII(trimmed.begin(), trimmed.end())) {
+                View_ = trimmed;
+            } else if (IsUtf8(trimmed)) {
+                View_ = StripValid(trimmed);
+            } else {
+                // Preserve the original decoder's handling of malformed sequences.
+                View_ = StripMalformed(input);
+            }
+        }
+
+        operator TStringBuf() const noexcept {
+            return View_;
+        }
+
+    private:
+        static TStringBuf StripValid(TStringBuf input) {
+            // Validation lets us walk back to a leading byte without decoding
+            // the interior of the string or checking for stray continuations.
+            const auto* first = reinterpret_cast<const unsigned char*>(input.data());
+            const auto* end = first + input.size();
+            while (first != end) {
+                auto next = first;
+                wchar32 rune;
+                if (ReadUTF8CharAndAdvance(rune, next, end) != RECODE_OK || !IsSpace(rune)) {
+                    break;
+                }
+                first = next;
+            }
+            while (first != end) {
+                auto last = end - 1;
+                while (last != first && IsUTF8ContinuationByte(*last)) {
+                    --last;
+                }
+                auto next = last;
+                wchar32 rune;
+                if (ReadUTF8CharAndAdvance(rune, next, end) != RECODE_OK || !IsSpace(rune)) {
+                    break;
+                }
+                end = last;
+            }
+            return TStringBuf(reinterpret_cast<const char*>(first), end - first);
+        }
+
+        TStringBuf StripMalformed(TStringBuf input) {
+            Scratch_.resize(input.size());
+            size_t count = 0;
+            UTF8ToWideImpl<true>(input.data(), input.size(), Scratch_.data(), count);
+            const TUtf32StringBuf wide(Scratch_.data(), count);
+            const auto trimmed = StripString(wide, IsUnicodeSpaceAdapter(wide.begin()));
+
+            // Encode in place: each UTF-32 element is read before emitting at
+            // most four bytes, so the write cursor cannot overtake the reader.
+            static_assert(WideToUTF8BufferSize(1) <= sizeof(wchar32));
+            auto* bytes = reinterpret_cast<char*>(Scratch_.data());
+            size_t written = 0;
+            WideToUTF8(trimmed.data(), trimmed.size(), bytes, written);
+            Y_ENSURE(written <= Max<ui32>(), "Unicode::Strip: UTF-8 string is too long");
+            return TStringBuf(bytes, written);
+        }
+
+        std::vector<wchar32, TStdAllocatorForUdf<wchar32>> Scratch_;
+        TStringBuf View_;
+    };
+
+    static TResult Execute(TStringRef input) {
+        return TResult(input);
     }
     DISABLE_IMPICT_ARGUMENT_CAST;
 };
