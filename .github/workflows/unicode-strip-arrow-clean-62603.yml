@@ -1,0 +1,283 @@
+name: Unicode Strip clean Arrow comparison (#62603)
+
+on:
+  push:
+    branches:
+      - ci/unicode-strip-62603
+    paths:
+      - '.github/workflows/unicode-strip-arrow-clean-62603.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-strip-arrow-clean-62603
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: arrow-clean-4158069
+            candidate: '4158069020aec14555aa9dcaf5a383b6e9b9bfc5'
+          - label: clean-upstream
+            candidate: 'none'
+    env:
+      CANDIDATE: ${{ matrix.candidate }}
+      UPSTREAM_BASE: '48f7ac8b851d4f66d4cb0e7f89286b542b4b4be1'
+    steps:
+      - name: Verify access to build registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          df -h
+          free -h
+          getent ahostsv4 devtools-registry.s3.yandex.net
+          curl --fail --silent --show-error --location --head --connect-timeout 10 --max-time 30 https://devtools-registry.s3.yandex.net/14221220914 || echo 'Registry HEAD probe failed; ya will attempt its own download.'
+      - name: Check out fork
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out identical upstream base and apply the unmodified candidate patch
+        id: patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CANDIDATE" != none ]]; then
+            git fetch --no-tags --depth=2 origin "$CANDIDATE"
+            git diff --binary "$CANDIDATE^" "$CANDIDATE" > "$RUNNER_TEMP/unicode-strip.patch"
+            test -s "$RUNNER_TEMP/unicode-strip.patch"
+          fi
+          git fetch --no-tags --depth=1 https://github.com/ydb-platform/ydb.git "$UPSTREAM_BASE"
+          test "$(git rev-parse FETCH_HEAD)" = "$UPSTREAM_BASE"
+          git switch --detach FETCH_HEAD
+          echo "Upstream base: $(git rev-parse HEAD)"
+          echo "Candidate: $CANDIDATE"
+          if [[ "$CANDIDATE" != none ]]; then
+            git apply --index --check "$RUNNER_TEMP/unicode-strip.patch"
+            git apply --index "$RUNNER_TEMP/unicode-strip.patch"
+            git diff --cached --check
+            git diff --cached --stat
+          fi
+          df -h
+      - name: Check repository formatting for changed C++ files
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && matrix.candidate != 'none' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          root = Path("yql/essentials/udfs/common/unicode_base/lib")
+          style = Path("yql/essentials/.clang-format").resolve()
+          formatter = ["./ya", "tool", "clang-format", f"-style=file:{style}", "--dry-run", "--Werror"]
+          added = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=A"], text=True).splitlines()
+          added_cpp = [f for f in added if Path(f).suffix in (".h", ".cpp")]
+          assert added_cpp
+          print("Checking new C++ files:", *added_cpp, flush=True)
+          subprocess.run(formatter + added_cpp, check=True)
+          header = str(root / "unicode_base_udf.h")
+          diff = subprocess.check_output(["git", "diff", "--cached", "--unified=0", "--", header], text=True)
+          ranges = []
+          for start, count in re.findall(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+              start, count = int(start), int(count or "1")
+              if count:
+                  ranges.append(f"-lines={start}:{start + count - 1}")
+          assert ranges, "missing changed lines in the existing UDF header"
+          subprocess.run(formatter + ranges + [header], check=True)
+          PY
+      - name: Run the permanent native tests and verify named results
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' && matrix.candidate != 'none' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=yql/essentials/udfs/common/unicode_base/lib
+          suites=("$root/ut")
+          if [[ -f "$root/quota_ut/ya.make" ]]; then suites+=("$root/quota_ut"); fi
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "${suites[@]}" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          log = (Path(os.environ["RUNNER_TEMP"]) / "native-strip.log").read_text()
+          log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+          arrow_ready = {
+              ("TUnicodeStrip", "ScalarTrimsOnlyTheEdges"),
+              ("TUnicodeStrip", "AsciiMatchesUnicodeWhitespace"),
+              ("TUnicodeStrip", "ScalarFitsWithRoomForOnlyTheResult"),
+              ("TUnicodeStrip", "MultibyteEdgesAtDifferentOffsets"),
+              ("TUnicodeStrip", "BlockReturnsInputSliceUnderSmallQuota"),
+              ("TUnicodeStrip", "MalformedMatchesRobustDecoder"),
+              ("TUnicodeStrip", "MalformedUsesOneQuotaBoundBuffer"),
+              ("strip_ut.cpp", "clang_format"),
+          }
+          expected = arrow_ready
+          seen = set()
+          for klass, name in re.findall(r"^\[good\]\s+(.+?)::(\S+)(?=\s|$)", log, re.MULTILINE):
+              key = (Path(klass).name, name)
+              if key in expected:
+                  assert key not in seen, f"duplicate outcome: {key}"
+                  seen.add(key)
+                  print(f"GOOD: {key[0]}::{key[1]}")
+          assert seen == expected, f"missing passed tests: {expected - seen}"
+          PY
+      - name: Select unchanged local Strip Results canonical entry
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' }}
+        id: select_results
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          root = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = root / "canondata/result.json"
+          canon = json.loads(manifest.read_text())
+          key = "test.test[Strip-Results]"
+          entry = canon[key]
+          assert entry == [{"uri": "file://test.test_Strip-Results_/results.txt"}], entry
+          expected = root / "canondata/test.test_Strip-Results_/results.txt"
+          sql = root / "cases/Strip.sql"
+          for path in (expected, sql):
+              print(f"{path}: sha256={hashlib.sha256(path.read_bytes()).hexdigest()}")
+          assert "forceblocks" in (root / "cases/default.cfg").read_text()
+          print("Selecting original local Results entry; Peephole is checked separately")
+          manifest.write_text(json.dumps({key: entry}, indent=4) + "\n")
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases/Strip.sql yql/essentials/udfs/common/unicode_base/test/canondata/test.test_Strip-Results_/results.txt
+      - name: Native YQL Strip Results, LLVM and Blocks
+        if: ${{ !cancelled() && steps.select_results.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./ya make --build relwithdebinfo -tA --show-passed-tests yql/essentials/udfs/common/unicode_base/test -F '*Strip-Results*' -F '*Strip-LLVM*' -F '*Strip-Blocks*' 2>&1 | tee "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq 'Total 3 tests:' "$RUNNER_TEMP/yql-strip.log"
+          grep -Eq '^[[:space:]]*3 - GOOD' "$RUNNER_TEMP/yql-strip.log"
+      - name: Verify the official canon and prepare a non-canonical capture fallback
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' }}
+        id: peephole_prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/strip-report"
+          git show HEAD:yql/essentials/udfs/common/unicode_base/test/canondata/result.json > yql/essentials/udfs/common/unicode_base/test/canondata/result.json
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tarfile
+
+          directory = Path("yql/essentials/udfs/common/unicode_base/test")
+          manifest = directory / "canondata/result.json"
+          harness = Path("yql/essentials/tests/common/udf_minitest/test.py")
+          status_dir = Path(os.environ["RUNNER_TEMP"]) / "strip-report"
+          tests = json.loads(manifest.read_text())
+          key = "test.test[Strip-Peephole]"
+          entry, = tests[key]
+          url, member = entry["uri"].split("#", 1)
+          prefix = "https://{canondata_backend}/"
+          assert url.startswith(prefix), url
+          at = url.removeprefix(prefix)
+          archive = status_dir / "official-resource.tar.gz"
+          for server in ("https://ydb-canondata.storage.yandexcloud.net/", "https://storage.yandexcloud.net/ydb-canondata/"):
+              request = server + at
+              print(f"Official canon GET {request}", flush=True)
+              cmd = ["curl", "-sSL", "--proto", "=https", "--connect-timeout", "10", "--max-time", "90", "--max-filesize", "200000000", "-o", str(archive), "-w", "%{http_code}", request]
+              attempt = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+              print(f"HTTP {attempt.stdout}; curl exit {attempt.returncode}", flush=True)
+              if attempt.returncode == 0 and attempt.stdout == "200":
+                  break
+              if archive.is_file() and archive.stat().st_size <= 8192:
+                  print(archive.read_text(errors="replace")[:350], flush=True)
+              archive.unlink(missing_ok=True)
+          if archive.is_file():
+              with tarfile.open(archive, "r:gz") as tar:
+                  targets = [f for f in tar.getmembers() if f.isfile() and f.name.removeprefix("./") == member]
+                  assert len(targets) == 1, member
+                  assert targets[0].size == entry["size"], targets[0].size
+                  expected = tar.extractfile(targets[0]).read()
+              assert hashlib.md5(expected).hexdigest() == entry["checksum"], entry
+              (status_dir / "official-opt.yql").write_bytes(expected)
+              archive.unlink()
+              print("Official opt.yql recovered and validated with its committed checksum", flush=True)
+          else:
+              print("Official artifact unavailable; verify native plans versus unchanged upstream, not via a fabricated canon", flush=True)
+          (status_dir / "official-entry.json").write_text(json.dumps(entry, indent=2) + "\n")
+          print(f"SQL sha256: {hashlib.sha256((directory/'cases/Strip.sql').read_bytes()).hexdigest()}")
+          assert "forceblocks" in (directory / "cases/default.cfg").read_text()
+          # Do not make the rest of the unrelated remote canon archives a build dependency.
+          manifest.write_text("{}\n")
+          # Preserve native test inputs, minirun, resolver and --peephole flags; replace
+          # only the missing-canon comparison step with export for external comparison.
+          needle = "        return canonize_opt(blocks_peephole)"
+          source = harness.read_text()
+          assert source.count(needle) == 1
+          harness.write_text(source.replace(needle, "\n".join("        " + line for line in [
+              "if case != 'Strip':",
+              "    return canonize_opt(blocks_peephole)",
+              "from pathlib import Path",
+              "opt = Path(blocks_peephole.opt_file).read_bytes()",
+              "assert opt, 'Peephole produced empty opt.yql'",
+              "Path('/tmp/strip-peephole-captured.yql').write_bytes(opt)",
+          ])))
+          PY
+          git diff --exit-code -- yql/essentials/udfs/common/unicode_base/test/cases
+      - name: Run native YQL Strip-Peephole and verify optimizer output
+        if: ${{ !cancelled() && steps.peephole_prepare.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/strip-report"
+          suite=yql/essentials/udfs/common/unicode_base/test
+          capture=/tmp/strip-peephole-captured.yql
+          rm -f "$capture"
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "$suite" -F '*Strip-Peephole*' 2>&1 | tee "$report/peephole.log"
+          grep -Eq '^Total 1 test(s)?:' "$report/peephole.log"
+          grep -Eq '^[[:space:]]*1 - GOOD' "$report/peephole.log"
+          test -s "$capture"
+          cp "$capture" "$report/opt.yql"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          report = Path(os.environ["RUNNER_TEMP"]) / "strip-report"
+          entry = json.loads((report / "official-entry.json").read_text())
+          output = (report / "opt.yql").read_bytes()
+          digest = hashlib.sha256(output).hexdigest()
+          print(f"Peephole output: {len(output)} bytes, SHA256 {digest}")
+          assert (len(output), digest) == (1601, "dfa4b8816177a9f0f8ef3e9c4bbc91485a0717ce669ee1265cd5f562e1032258"), "Optimizer output differs from earlier verified unchanged upstream run 51151256408; check this run's clean-upstream result"
+          print("Peephole matches the earlier verified upstream fingerprint (run 51151256408).")
+          md5 = hashlib.md5(output).hexdigest()
+          if (report / "official-opt.yql").exists():
+              assert output == (report / "official-opt.yql").read_bytes(), "Optimizer output differs from downloaded canon"
+              print("Peephole matches the verified downloaded canonical output exactly.")
+          elif (len(output), md5) == (entry["size"], entry["checksum"]):
+              print("Peephole matches committed canonical size and checksum; download unavailable.")
+          else:
+              print(f"Peephole differs from committed canonical fingerprint: {len(output)} bytes, MD5 {md5}. Check unchanged upstream parity.")
+          PY
+      - name: Save native optimizer output for cross-candidate comparison
+        if: ${{ always() && steps.peephole_prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strip-peephole-${{ matrix.label }}
+          path: ${{ runner.temp }}/strip-report
+          retention-days: 7
+      - name: Final resource usage
+        if: always()
+        shell: bash
+        run: |
+          df -h
+          free -h
