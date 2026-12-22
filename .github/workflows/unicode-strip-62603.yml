@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          candidate=675455741cfe4a34337b6ae451d29a912e215631
+          candidate=34c8e6181786af98a2ba2c6462a08e288de79c07
           git fetch --no-tags --depth=2 origin "$candidate"
           git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
           test -s "$RUNNER_TEMP/unicode-strip.patch"
@@ -88,6 +88,9 @@ jobs:
           expected = {
               ("TUnicodeStrip", "ValidUtf8"),
               ("TUnicodeStrip", "ReturnedView"),
+              ("TUnicodeStrip", "AsciiSpaceMatchesUnicode"),
+              ("TUnicodeStrip", "AsciiChunkBoundaries"),
+              ("TUnicodeStrip", "ReusesRobustBuffer"),
               ("TUnicodeStrip", "RobustConversion"),
               ("TUnicodeStripScopedQuota", "ValidUsesInputViewWithoutScratch"),
               ("TUnicodeStripScopedQuota", "FallbackChargesAndReleasesScratch"),
