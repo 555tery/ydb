@@ -1,5 +1,7 @@
 #pragma once
 
+#include "unicode_strip.h"
+
 #include <yql/essentials/public/udf/udf_allocator.h>
 #include <yql/essentials/public/udf/udf_helpers.h>
 #include <yql/essentials/utils/utf8.h>
@@ -17,7 +19,6 @@
 #include <util/charset/wide.h>
 #include <util/charset/utf8.h>
 #include <util/generic/scope.h>
-#include <util/string/strip.h>
 #include <util/string/ascii.h>
 #include <util/charset/unidata.h>
 #include <util/generic/ylimits.h>
@@ -33,18 +34,6 @@ namespace {
 
 inline constexpr bool IsAscii(wchar32 c) noexcept {
     return ::IsAscii(c);
-}
-
-template <class It>
-struct TIsUnicodeSpaceAdapter {
-    bool operator()(const It& it) const noexcept {
-        return IsSpace(*it);
-    }
-};
-
-template <class It>
-TIsUnicodeSpaceAdapter<It> IsUnicodeSpaceAdapter(It) {
-    return {};
 }
 
 struct TNoChangesTag {};
@@ -307,13 +296,23 @@ struct TReverser: public TOperationMixin<TReverser> {
     DISABLE_IMPICT_ARGUMENT_CAST;
 };
 
-struct TStripper: public TOperationMixin<TStripper> {
-    static TString Execute(TStringRef inputRef) {
-        const TUtf32String input = UTF8ToUTF32<true>(inputRef);
-        const auto& result = StripString(input, IsUnicodeSpaceAdapter(input.begin()));
-        return WideToUTF8(result);
+struct TStripper {
+    using TBuffer = std::vector<char, TStdAllocatorForUdf<char>>;
+
+    static TUnboxedValue DoExecute(const IValueBuilder* builder, const TUnboxedValuePod* args) {
+        const auto input = args[0].AsStringRef();
+        Y_DEBUG_ABORT_UNLESS(IsUtf8(input));
+        TBuffer buffer;
+        return builder->NewString(NYql::NUnicodeBase::StripUtf8(input, buffer));
     }
-    DISABLE_IMPICT_ARGUMENT_CAST;
+
+    template <typename TSink>
+    static void BlockDoExecute(TBlockItem arg, const TSink& sink) {
+        const auto input = arg.AsStringRef();
+        Y_DEBUG_ABORT_UNLESS(IsUtf8(input));
+        TBuffer buffer;
+        sink(TBlockItem(NYql::NUnicodeBase::StripUtf8(input, buffer)));
+    }
 };
 
 struct TAllRemover: public TOperationMixin<TAllRemover> {
