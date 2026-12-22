@@ -78,12 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           root=yql/essentials/udfs/common/unicode_base/lib
-          ./ya make --build relwithdebinfo -tA --junit "$RUNNER_TEMP/native-strip.xml" "$root/ut" "$root/quota_ut" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
+          ./ya make --build relwithdebinfo -tA --show-passed-tests "$root/ut" "$root/quota_ut" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
           python3 - <<'PY'
           import os
           from pathlib import Path
-          import xml.etree.ElementTree as ET
-          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "native-strip.xml")
+          import re
+          log = (Path(os.environ["RUNNER_TEMP"]) / "native-strip.log").read_text()
+          log = re.sub(r"\x1b\[[0-9;]*m", "", log)
           expected = {
               ("TUnicodeStrip", "ValidUtf8"),
               ("TUnicodeStrip", "ReturnedView"),
@@ -95,11 +96,9 @@ jobs:
               ("unicode_strip_quota_ut.cpp", "clang_format"),
           }
           seen = set()
-          for case in root.iter("testcase"):
-              key = (Path(case.get("classname", "")).name, case.get("name"))
-              assert case.find("failure") is None and case.find("error") is None, f"failed C++ check: {key}"
+          for klass, name in re.findall(r"^\[good\]\s+(.+?)::(\S+)(?=\s|$)", log, re.MULTILINE):
+              key = (Path(klass).name, name)
               if key in expected:
-                  assert case.find("skipped") is None, f"required C++ check skipped: {key}"
                   assert key not in seen, f"duplicate outcome: {key}"
                   seen.add(key)
                   print(f"GOOD: {key[0]}::{key[1]}")
