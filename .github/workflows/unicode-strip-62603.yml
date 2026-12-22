@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          candidate=723a7e5bb77c4adecf6507f69bcd74aff571cfa5
+          candidate=675455741cfe4a34337b6ae451d29a912e215631
           git fetch --no-tags --depth=2 origin "$candidate"
           git diff --binary "$candidate^" "$candidate" > "$RUNNER_TEMP/unicode-strip.patch"
           test -s "$RUNNER_TEMP/unicode-strip.patch"
@@ -49,14 +49,62 @@ jobs:
           git diff --cached --check
           git diff --cached --stat
           df -h
-      - name: Run the permanent native tests
+      - name: Check repository formatting for changed C++ files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          root = Path("yql/essentials/udfs/common/unicode_base/lib")
+          style = Path("yql/essentials/.clang-format").resolve()
+          formatter = ["./ya", "tool", "clang-format", f"-style=file:{style}", "--dry-run", "--Werror"]
+          subprocess.run(formatter + [str(root / file) for file in (
+              "unicode_strip.h", "ut/unicode_strip_ut.cpp", "quota_ut/unicode_strip_quota_ut.cpp",
+          )], check=True)
+          header = str(root / "unicode_base_udf.h")
+          diff = subprocess.check_output(["git", "diff", "--cached", "--unified=0", "--", header], text=True)
+          ranges = []
+          for start, count in re.findall(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+              start, count = int(start), int(count or "1")
+              if count:
+                  ranges.append(f"-lines={start}:{start + count - 1}")
+          assert ranges, "missing changed lines in the existing UDF header"
+          subprocess.run(formatter + ranges + [header], check=True)
+          PY
+      - name: Run the permanent native tests and verify named results
         shell: bash
         run: |
           set -euo pipefail
           root=yql/essentials/udfs/common/unicode_base/lib
-          ./ya make --build relwithdebinfo -tA "$root/ut" "$root/quota_ut" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
-          grep -Eq '^Total 6 tests:' "$RUNNER_TEMP/native-strip.log"
-          grep -Eq '^[[:space:]]*6 - GOOD' "$RUNNER_TEMP/native-strip.log"
+          ./ya make --build relwithdebinfo -tA --junit "$RUNNER_TEMP/native-strip.xml" "$root/ut" "$root/quota_ut" 2>&1 | tee "$RUNNER_TEMP/native-strip.log"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "native-strip.xml")
+          expected = {
+              ("TUnicodeStrip", "ValidUtf8"),
+              ("TUnicodeStrip", "ReturnedView"),
+              ("TUnicodeStrip", "RobustConversion"),
+              ("TUnicodeStripScopedQuota", "ValidUsesInputViewWithoutScratch"),
+              ("TUnicodeStripScopedQuota", "FallbackChargesAndReleasesScratch"),
+              ("TUnicodeStripScopedQuota", "FallbackRespectsLimitAndUnwinds"),
+              ("unicode_strip_ut.cpp", "clang_format"),
+              ("unicode_strip_quota_ut.cpp", "clang_format"),
+          }
+          seen = set()
+          for case in root.iter("testcase"):
+              key = (Path(case.get("classname", "")).name, case.get("name"))
+              assert case.find("failure") is None and case.find("error") is None, f"failed C++ check: {key}"
+              if key in expected:
+                  assert case.find("skipped") is None, f"required C++ check skipped: {key}"
+                  assert key not in seen, f"duplicate outcome: {key}"
+                  seen.add(key)
+                  print(f"GOOD: {key[0]}::{key[1]}")
+          assert seen == expected, f"missing passed tests: {expected - seen}"
+          PY
       - name: Select unchanged local Strip Results canonical entry
         shell: bash
         run: |
