@@ -23,13 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: arrow-clean-4158069
-            candidate: '4158069020aec14555aa9dcaf5a383b6e9b9bfc5'
+          - label: arrow-refresh-58dbce6
+            candidate: '58dbce6ae3d12999747314626cc620fb24010547'
           - label: clean-upstream
             candidate: 'none'
     env:
       CANDIDATE: ${{ matrix.candidate }}
-      UPSTREAM_BASE: '48f7ac8b851d4f66d4cb0e7f89286b542b4b4be1'
+      UPSTREAM_BASE: '2c078992e753ace9b8740eaa00679b5bad2445c8'
     steps:
       - name: Verify access to build registry
         shell: bash
