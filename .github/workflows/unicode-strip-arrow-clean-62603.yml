@@ -1,4 +1,4 @@
-name: Unicode Strip clean Arrow comparison (#62603)
+name: Unicode Strip refreshed base comparison (#62603)
 
 on:
   push:
