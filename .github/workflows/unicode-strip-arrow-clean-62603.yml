@@ -1,4 +1,4 @@
-name: Unicode Strip refreshed base comparison (#62603)
+name: Unicode Strip candidate and upstream parity (#62603)
 
 on:
   push:
